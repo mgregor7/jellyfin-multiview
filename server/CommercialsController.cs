@@ -55,7 +55,7 @@ public sealed class CommercialsController(ILibraryManager library, IUserManager 
             if (!Uri.TryCreate(line, UriKind.Absolute, out var source) ||
                 source.GetLeftPart(UriPartial.Authority) != origin.GetLeftPart(UriPartial.Authority))
                 return NotFound();
-            var match = Regex.Match(source.AbsolutePath, @"^/(?:movie|live)/[^/]+/[^/]+/([0-9]{1,10})(?:\.(?:auto|stable|fmp4))?\.m3u8$");
+            var match = Regex.Match(source.AbsolutePath, @"^/(?:movie|live)/[^/]+/[^/]+/([0-9]{1,10})(?:\.(?:auto|stable|fmp4|direct))?\.m3u8$");
             if (!match.Success) return NotFound();
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(origin, "/commercials/" + match.Groups[1].Value));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
