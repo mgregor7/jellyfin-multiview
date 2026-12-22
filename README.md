@@ -12,7 +12,7 @@ https://github.com/mgregor7/jellyfin-multiview/releases/latest/download/manifest
 
 Open the catalog, install **Multiview**, and restart Jellyfin. Remove or disable the old localhost repository if its helper is no longer running. A server older than **12.1.0.0** will filter this build out of the catalog.
 
-**The web integration is also required.** Download `jellyfin-multiview-0.2.7.zip` from [Releases](https://github.com/mgregor7/jellyfin-multiview/releases/latest), extract it, and run from that directory:
+**The web integration is also required.** Download `jellyfin-multiview-0.2.9.zip` from [Releases](https://github.com/mgregor7/jellyfin-multiview/releases/latest), extract it, and run from that directory:
 
 ```sh
 node scripts/install-web.mjs /actual/path/to/jellyfin-web
@@ -55,7 +55,7 @@ If your mounted `index.html` loads `../Multiview/Client.js`, update the plugin i
 
 ## Files ready for later installation
 
-`artifacts/jellyfin-multiview-0.2.7.zip` contains:
+`artifacts/jellyfin-multiview-0.2.9.zip` contains:
 
 - `plugin/Jellyfin.Plugin.Multiview.dll` — server plugin, compiled for .NET 10 / Jellyfin 12.1.
 - `dist/multiview.js` — self-contained client script, including HLS playback and styles. No runtime CDN dependency.
@@ -158,3 +158,22 @@ The Multiview launch button appears with Jellyfin's native playback buttons and 
 The initial stream can be removed using its × button while the other panes keep playing. When the initial stream ends with other panes open, it is removed automatically. The last pane's removal exits multiview. After the original player closes, multiview remains open across Jellyfin's playback teardown/navigation until you exit it. Current Chrome preserves playback during the container transition; older browsers may briefly resume after reattachment.
 
 Stream failures and stalls lasting fifteen seconds show a centered **Restart stream** button. Restart reconnects only that pane using a fresh playback session and preserves layout, volume, and audio selection. It may restart from the source's default position rather than the prior timestamp. Deliberately paused streams do not show the stall prompt. The initial pane uses the title of its Jellyfin playback item.
+
+## Live commercial muting
+
+**Mute ads** starts off for each Multiview session. It uses Sports Scraper 0.4.32 or later. It does not skip video, change volume, switch games or process replays. A stream without a recognized marker keeps its current audio.
+
+1. Set the same random secret in `MULTIVIEW_MARKER_TOKEN` on both servers. Set `MULTIVIEW_SCRAPER_ORIGIN` on Jellyfin to the exact scheme, hostname and port in the sports .strm files. Use HTTPS or an isolated trusted network. Never put the token in web settings or a URL.
+2. The plugin checks the signed-in user's library access and reads the numeric ID from a matching movie or live .strm file. The scraper must be reachable from Jellyfin at that origin under /commercials/{id}. Proxies must preserve the Authorization header. The browser calls Jellyfin only.
+3. Enable **Mute ads**. The **Ad · muted** badge appears during an automatically muted break. **Listen** overrides the current break. Turning off the feature cancels automatic mutes.
+4. If the player loses the program clock during transcoding, wait for a visible break and click **Sync break** on its first frame. This maps that pane's playhead to the latest reported break start. Do not click midway through a break. If the control arrives late, leave it alone. To recalibrate, turn muting off and on. Restarting a stream clears its alignment.
+
+Marker data refreshes every five seconds and expires after 15 seconds without a successful refresh. Open breaks stop at the known playlist edge or planned duration, capped at five minutes. For paired Disney and Apple markers with identical starts, the Apple interval wins. Provider schedules may differ from the actual footage. An ad-free replay or a timeline discontinuity alone never triggers a mute.
+
+## Auto-switch audio
+
+**Auto-switch audio** starts off. Enable it on its own or alongside **Mute ads**. Choose a game with **Listen**. During a marked commercial the player temporarily borrows audio from another playing live event and returns when the selected game resumes. If no eligible feed is available, the break stays muted. Turning off switching leaves **Mute ads** in control if enabled.
+
+A synced feed with known markers outside a break takes priority. Star a pane to prefer it among equally reliable feeds. The current alternate wins remaining ties, then pane order decides. A live feed with no markers is a last resort and could itself be showing ads. Unsupported items, replays, paused panes and feeds with expired data are excluded. Use **Sync break** for marked feeds without a broadcast clock.
+
+Click **Listen** to override the current selection or **Audio on** to silence all panes. Either cancels the pending return. Switching preserves each pane's volume and never seeks or restarts playback.

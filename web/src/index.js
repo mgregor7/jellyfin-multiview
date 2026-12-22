@@ -1,3 +1,4 @@
+import { BreakAudio, updateMarkers, resetMarkers, routeAudio } from './commercials.js';
 import { layout, constrain, fitViewport, rectFromViewport, FRAME } from './layout.js';
 import { JellyfinApi } from './api.js';
 import { StreamPlayer } from './player.js';
@@ -69,8 +70,21 @@ export class Multiview {
     this.showToolbar = button('Show toolbar', () => this.setCollapsed(false));
     this.showToolbar.classList.add('mv-show-toolbar');
     this.showToolbar.hidden = true;
+    const audioToggle = (label, option) => {
+      const control = button(label, () => {
+        this[option] = !this[option];
+        control.setAttribute('aria-pressed', String(this[option]));
+        this.refreshAudio();
+        this.say(label + (this[option] ? ' on' : ' off'));
+      });
+      control.setAttribute('aria-pressed', 'false');
+      return control;
+    };
+    this.adButton = audioToggle('Mute ads', 'muteAds');
+    this.switchButton = audioToggle('Auto-switch audio', 'autoSwitch');
+    this.switchButton.title = 'Switch during marked breaks. Prefer the starred game among equally reliable feeds.';
     this.toolbar.append(this.counter, this.addButton, this.layoutButton, this.fullscreenButton,
-      button('Diagnostics', () => this.toggleDiagnostics()), this.collapseButton, button('Exit multiview', () => this.close()));
+      this.adButton, this.switchButton, button('Diagnostics', () => this.toggleDiagnostics()), this.collapseButton, button('Exit multiview', () => this.close()));
     this.stage = el('div', 'mv-stage');
     this.notice = el('div', 'mv-notice');
     this.notice.setAttribute('role', 'status');
@@ -118,6 +132,9 @@ export class Multiview {
     try { this.previousButtons = navigator.getGamepads?.().find(p => p?.connected)?.buttons.map(b => b.pressed) || []; }
     catch { this.previousButtons = []; }
     this.gamepadTimer = setInterval(() => this.pollGamepad(), 120);
+    this.markerTimer = setInterval(() => {
+      if (this.muteAds || this.autoSwitch) this.refreshAudio();
+    }, 500);
     this.monitor = setInterval(() => this.updatePlayback(), 1000);
   }
   say(message) { if (this.notice.textContent !== message) this.notice.textContent = message; }
@@ -257,6 +274,7 @@ export class Multiview {
     const title = el('span', 'mv-title', name);
     heading.append(title);
     const audio = button(original && !video.muted ? 'Audio on' : 'Listen', () => this.listen(tile));
+    audio.removeAttribute('aria-label'); // Accessible name follows the current Listen / Audio on text.
     const tile = { video, node, heading, title, original, audio, name, listeners: [] };
     node.addEventListener('pointerenter', () => this.raiseTile(tile));
     node.addEventListener('focusin', () => this.raiseTile(tile));
@@ -267,7 +285,17 @@ export class Multiview {
       this.arrange();
     }, `Use ${name} as main window`);
     tile.main.setAttribute('aria-pressed', String(this.mainTile === tile));
-    heading.append(tile.main);
+    tile.breakAudio = new BreakAudio();
+    tile.breakBadge = el('span', 'mv-break', 'Ad');
+    tile.syncBreak = button('Sync break', () => {
+      if (tile.syncStart && !tile.video.seeking && performance.now() < tile.markerExpiry) {
+        tile.anchor = tile.syncStart - tile.video.currentTime * 1000;
+        this.refreshAudio();
+      }
+    });
+    tile.syncBreak.title = 'Click at the first frame of the latest commercial break to align this stream.';
+    tile.breakBadge.hidden = tile.syncBreak.hidden = true;
+    heading.append(tile.breakBadge, tile.syncBreak, tile.main);
     const status = el('div', 'mv-status');
     status.setAttribute('role', 'status');
     tile.status = status;
@@ -314,6 +342,7 @@ export class Multiview {
   }
   watchTileVideo(tile) {
     const watch = (event, handler) => { tile.video.addEventListener(event, handler); tile.listeners.push([event, handler]); };
+    watch('emptied', () => this.clearTileAudio(tile));
     for (const event of ['play', 'pause', 'volumechange', 'durationchange', 'progress']) watch(event, () => this.updateControls(tile));
     watch('loadedmetadata', () => { this.updateControls(tile); this.paint(); });
     watch('resize', () => this.paint());
@@ -325,6 +354,7 @@ export class Multiview {
     tile.restartFailed = false;
     const attempt = tile.restartAttempt = (tile.restartAttempt || 0) + 1;
     tile.restart.hidden = true;
+    this.clearTileAudio(tile);
     const muted = tile.video.muted, volume = tile.video.volume;
     try {
       if (!tile.item?.Id && tile.original) await this.identifyOriginal(tile);
@@ -466,9 +496,29 @@ export class Multiview {
       });
     });
   }
+  stopAlternate() {
+    if (this.alternate) this.alternate.video.muted = true;
+    this.alternate = null;
+  }
+  clearTileAudio(tile) {
+    if (tile === this.alternate || tile.breakAudio.owned) this.stopAlternate();
+    resetMarkers(tile);
+  }
+  refreshAudio() {
+    if (!this.muteAds && !this.autoSwitch) {
+      this.stopAlternate();
+      this.tiles.forEach(resetMarkers);
+      return;
+    }
+    for (const tile of this.tiles) updateMarkers(tile, this.browseApi);
+    this.alternate = routeAudio(this.tiles, this.mainTile, this.alternate, this.autoSwitch);
+  }
   listen(selected) {
+    this.alternate = null; // The user's selection replaces any pending return.
+
     const muteAll = !selected.video.muted;
     for (const tile of this.tiles) {
+      tile.breakAudio.manual(tile === selected && !muteAll, tile.breakStart);
       tile.video.muted = muteAll || tile !== selected;
       tile.audio.textContent = tile.video.muted ? 'Listen' : 'Audio on';
       tile.player?.started && void tile.player.report('/Progress');
@@ -476,6 +526,7 @@ export class Multiview {
   }
   remove(tile) {
     if (!tile || !this.tiles.includes(tile)) return;
+    this.clearTileAudio(tile);
     const hadAudio = !tile.video.muted;
     if (tile.original) {
       this.originalRemoved = true;
@@ -739,6 +790,9 @@ export class Multiview {
     this.closeBrowser();
     clearInterval(this.gamepadTimer);
     clearInterval(this.monitor);
+    clearInterval(this.markerTimer);
+    this.stopAlternate();
+    this.tiles.forEach(resetMarkers);
     cancelAnimationFrame(this.paintFrame);
     document.removeEventListener('fullscreenchange', this.onFullscreen);
     if (this.ownsFullscreen && document.fullscreenElement === this.container) void document.exitFullscreen().catch(() => {});
@@ -804,5 +858,5 @@ if (!window.JellyfinMultiview) {
   document.addEventListener('emptied', refresh, true);
   refresh();
   showLaunch();
-  window.JellyfinMultiview = { version: '0.2.7', close: () => active?.close(), diagnostics: () => active?.tiles.map(t => ({ name: t.name, ...t.sample })), paintCount: () => active?.paintCount };
+  window.JellyfinMultiview = { version: '0.2.9', close: () => active?.close(), diagnostics: () => active?.tiles.map(t => ({ name: t.name, ...t.sample })), paintCount: () => active?.paintCount };
 }

@@ -54,3 +54,6 @@
 .mv-standalone{position:fixed;inset:0;z-index:2147000001;background:#090d14;overflow:hidden}
 .mv-standalone:fullscreen{width:100vw;height:100vh}
 .mv-restart{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:5;pointer-events:auto;background:#125e79;box-shadow:0 2px 18px #0009;padding:12px 18px;white-space:nowrap}
+.mv-toolbar{overflow-x:auto}
+.mv-toolbar .mv-button[aria-pressed=true]{background:#16644f;color:white}
+.mv-break{background:#f8c560;color:#201900;border-radius:4px;font-weight:700;padding:3px 6px;white-space:nowrap}

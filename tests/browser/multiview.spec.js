@@ -522,3 +522,100 @@ test('exit fullscreen clears nested Jellyfin and multiview fullscreen layers', a
   await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBe(null);
   await expect(page.getByRole('button', { name: 'Fullscreen', exact: true })).toBeVisible();
 });
+
+test('marker muting follows the playhead, respects Listen and restores only its own mute', async ({ page }) => {
+  await fixture(page);
+  const start = 1700000000000;
+  await page.route('**/jellyfin/Sessions*', route => route.fulfill({ json: [
+    { DeviceId: new URL(route.request().url()).searchParams.get('DeviceId'), NowPlayingItem: { Id: 'original' } }
+  ] }));
+  await page.route('**/jellyfin/Multiview/Commercials/*', route => route.fulfill({ json: {
+    edge: start + 90000, breaks: [{ start, end: start + 30000 }, { start: start + 60000, end: start + 90000 }]
+  } }));
+  await page.evaluate(t => {
+    original.muted = false;
+    original.volume = .4;
+    window.broadcast = t;
+    original.getStartDate = () => new Date(window.broadcast - original.currentTime * 1000);
+  }, start + 1000);
+  await page.getByRole('button', { name: '▦ Multiview' }).click();
+  const toggle = page.getByRole('button', { name: 'Mute ads' });
+  const muted = () => page.evaluate(() => original.muted);
+  await toggle.click();
+  await expect.poll(muted).toBe(true);
+  await page.evaluate(t => { window.broadcast = t; }, start + 31000);
+  await expect.poll(muted).toBe(false);
+  await page.evaluate(t => { window.broadcast = t; }, start + 61000);
+  await expect.poll(muted).toBe(true);
+  await page.getByRole('button', { name: 'Listen', exact: true }).click();
+  await page.waitForTimeout(650);
+  expect(await muted()).toBe(false);
+  await toggle.click();
+  await toggle.click();
+  await expect.poll(muted).toBe(true);
+  await toggle.click();
+  expect(await muted()).toBe(false);
+  expect(await page.evaluate(() => original.volume)).toBeCloseTo(.4);
+});
+
+test('transcoded video needs explicit sync and loses the mute when the event becomes a replay', async ({ page }) => {
+  await fixture(page);
+  const start = 1700000000000;
+  const data = process.env.MV_CAPTURE
+    ? JSON.parse((await import('node:fs')).readFileSync(process.env.MV_CAPTURE, 'utf8')).find(feed => feed.breaks.length)
+    : { edge: start + 60000, breaks: [{ start, end: start + 50000 }] };
+  let replay = false;
+  await page.route('**/jellyfin/Sessions*', route => route.fulfill({ json: [
+    { DeviceId: 'browser', NowPlayingItem: { Id: 'original' } }
+  ] }));
+  await page.route('**/jellyfin/Multiview/Commercials/*', route => route.fulfill(replay ?
+    { status: 404 } : { json: data }));
+  await page.evaluate(() => { original.muted = false; });
+  await page.getByRole('button', { name: '▦ Multiview' }).click();
+  await page.getByRole('button', { name: 'Mute ads' }).click();
+  const sync = page.getByRole('button', { name: 'Sync break' });
+  await expect(sync).toBeVisible();
+  expect(await page.evaluate(() => original.muted)).toBe(false);
+  await sync.click();
+  await expect.poll(() => page.evaluate(() => original.muted)).toBe(true);
+  replay = true;
+  await expect.poll(() => page.evaluate(() => original.muted), { timeout: 9000 }).toBe(false);
+  await expect(sync).toBeHidden();
+});
+
+test('auto-switch works independently, returns, respects manual silence and combines with Mute ads', async ({ page }) => {
+  await fixture(page);
+  await page.route('**/jellyfin/Sessions*', route => route.fulfill({ json: [
+    { DeviceId: 'browser', NowPlayingItem: { Id: 'primary' } }
+  ] }));
+  await page.route('**/jellyfin/Multiview/Commercials/*', route => route.fulfill({ json: {
+    edge: 120000, breaks: route.request().url().endsWith('/primary') ? [{ start: 30000, end: 60000 }] : []
+  } }));
+  await page.evaluate(() => {
+    original.muted = false;
+    window.clock = 40000;
+    original.getStartDate = () => new Date(window.clock - original.currentTime * 1000);
+  });
+  await page.getByRole('button', { name: '▦ Multiview' }).click();
+  await add(page, 0);
+  const auto = page.getByRole('button', { name: 'Auto-switch audio' });
+  const mute = page.getByRole('button', { name: 'Mute ads' });
+  const states = () => page.locator('video').evaluateAll(vs => vs.map(v => v.muted));
+  await expect(auto).toHaveAttribute('aria-pressed', 'false');
+  await auto.click();
+  await expect(mute).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(states).toEqual([true,false]);
+  await page.evaluate(() => { window.clock = 65000; });
+  await expect.poll(states).toEqual([false,true]);
+  await page.evaluate(() => { window.clock = 40000; });
+  await expect.poll(states).toEqual([true,false]);
+  await mute.click();
+  await auto.click();
+  await expect.poll(states).toEqual([true,true]);
+  await auto.click();
+  await expect.poll(states).toEqual([true,false]);
+  await page.locator('.mv-tile').nth(1).getByRole('button', {name:'Audio on'}).click();
+  await page.evaluate(() => { window.clock = 65000; });
+  await page.waitForTimeout(700);
+  expect(await states()).toEqual([true,true]);
+});
